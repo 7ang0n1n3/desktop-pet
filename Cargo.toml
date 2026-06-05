@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Wayland desktop pet with tray controls"
 readme = "README.md"
+license = "MIT"
 
 [dependencies]
 evdev = "0.12.2"
