@@ -14,3 +14,5 @@
 - Added Dino pet.
 - Added Ghost pet with red idle state, blue moving state, and wavy eyes.
 - Added Octopus pet with four moving legs and typing eye movement.
+- Fixed bundled default pet manifest loading so startup does not depend on the
+  current working directory.

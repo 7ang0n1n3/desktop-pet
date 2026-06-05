@@ -1016,7 +1016,13 @@ fn draw_octopus(
 }
 
 fn load_manifest(path: impl AsRef<Path>) -> PetManifest {
-    let data = fs::read_to_string(path).expect("default pet manifest should exist");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+    let data = fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "default pet manifest should exist at {}: {error}",
+            path.display()
+        )
+    });
     serde_json::from_str(&data).expect("default pet manifest should be valid")
 }
 

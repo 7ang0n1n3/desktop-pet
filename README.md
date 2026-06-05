@@ -98,6 +98,8 @@ assets/pets/
 
 Rendering is currently done directly with Cairo in Rust. The manifests keep the
 asset layout ready for image-backed pet frames later.
+Built-in manifests are resolved relative to the crate directory, so startup does
+not depend on the current working directory.
 
 ## Development
 
