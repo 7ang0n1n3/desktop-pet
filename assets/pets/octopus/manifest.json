@@ -1,0 +1,11 @@
+{
+  "id": "octopus",
+  "name": "Octopus",
+  "sprite_size": [174, 174],
+  "scale": 4,
+  "states": {
+    "idle": ["idle.svg"],
+    "walk": ["walk-1.svg", "walk-2.svg"],
+    "typing": ["typing.svg"]
+  }
+}

@@ -1,0 +1,1618 @@
+use evdev::{InputEventKind, Key};
+use gtk::cairo;
+use gtk::gdk;
+use gtk::glib;
+use gtk::prelude::*;
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use ksni::blocking::TrayMethods as _;
+use ksni::menu::{CheckmarkItem, RadioGroup, RadioItem, StandardItem, SubMenu};
+use rand::Rng;
+use serde::Deserialize;
+use std::cell::RefCell;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+const PET_SIZE: i32 = 174;
+const BUBBLE_SPACE: i32 = 38;
+const PET_WINDOW_HEIGHT: i32 = PET_SIZE + BUBBLE_SPACE;
+const KEYBOARD_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const FADE_STEP: f64 = 0.035;
+const WALK_INTERVAL_OPTIONS: &[(&str, &str, Duration)] = &[
+    ("5s", "5s", Duration::from_secs(5)),
+    ("10s", "10s", Duration::from_secs(10)),
+    ("30s", "30s", Duration::from_secs(30)),
+    ("1m", "1m", Duration::from_secs(60)),
+    ("5m", "5m", Duration::from_secs(5 * 60)),
+    ("10m", "10m", Duration::from_secs(10 * 60)),
+    ("15m", "15m", Duration::from_secs(15 * 60)),
+    ("30m", "30m", Duration::from_secs(30 * 60)),
+];
+const PET_OPTIONS: &[PetKind] = &[PetKind::Dino, PetKind::Ghost, PetKind::Octopus];
+const WALK_SPEED_OPTIONS: &[WalkSpeed] = &[WalkSpeed::Slow, WalkSpeed::Normal, WalkSpeed::Fast];
+
+#[derive(Debug, Deserialize)]
+struct PetManifest {
+    id: String,
+    name: String,
+    sprite_size: [u32; 2],
+    scale: u32,
+}
+
+enum PetCommand {
+    SetPetKind(PetKind),
+    SetVisible(bool),
+    SetWandering(bool),
+    SetWalkInterval(Duration),
+    SetWalkSpeed(WalkSpeed),
+    Jump,
+    Quit,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PetKind {
+    Dino,
+    Ghost,
+    Octopus,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WalkSpeed {
+    Slow,
+    Normal,
+    Fast,
+}
+
+impl WalkSpeed {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Slow => "slow",
+            Self::Normal => "normal",
+            Self::Fast => "fast",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Slow => "Slow",
+            Self::Normal => "Normal",
+            Self::Fast => "Fast",
+        }
+    }
+
+    fn duration(self) -> Duration {
+        match self {
+            Self::Slow => Duration::from_millis(4200),
+            Self::Normal => Duration::from_millis(2600),
+            Self::Fast => Duration::from_millis(1400),
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "slow" => Some(Self::Slow),
+            "normal" => Some(Self::Normal),
+            "fast" => Some(Self::Fast),
+            _ => None,
+        }
+    }
+}
+
+impl PetKind {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Dino => "dino",
+            Self::Ghost => "ghost",
+            Self::Octopus => "octopus",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Dino => "Dino",
+            Self::Ghost => "Ghost",
+            Self::Octopus => "Octopus",
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "dino" => Some(Self::Dino),
+            "ghost" => Some(Self::Ghost),
+            "octopus" => Some(Self::Octopus),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Settings {
+    pet_kind: PetKind,
+    pet_visible: bool,
+    wandering_enabled: bool,
+    walk_interval: Duration,
+    walk_speed: WalkSpeed,
+    bottom_margin: i32,
+    right_margin: i32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            pet_kind: PetKind::Dino,
+            pet_visible: true,
+            wandering_enabled: true,
+            walk_interval: Duration::from_secs(15 * 60),
+            walk_speed: WalkSpeed::Normal,
+            bottom_margin: 40,
+            right_margin: 80,
+        }
+    }
+}
+
+impl Settings {
+    fn from_state(state: &PetState) -> Self {
+        Self {
+            pet_kind: state.pet_kind,
+            pet_visible: state.pet_visible,
+            wandering_enabled: state.wandering_enabled,
+            walk_interval: state.walk_interval,
+            walk_speed: state.walk_speed,
+            bottom_margin: state.bottom_margin,
+            right_margin: state.right_margin,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PetState {
+    pet_kind: PetKind,
+    bottom_margin: i32,
+    right_margin: i32,
+    drag_start_bottom: i32,
+    drag_start_right: i32,
+    facing_right: bool,
+    happy_until: Option<Instant>,
+    bounce_until: Option<Instant>,
+    walking: bool,
+    walk_phase: u8,
+    next_walk: Instant,
+    walk_until: Option<Instant>,
+    active_walk_duration: Duration,
+    screen_width: i32,
+    screen_height: i32,
+    walk_start_bottom: i32,
+    walk_start_right: i32,
+    walk_target_bottom: i32,
+    walk_target_right: i32,
+    wandering_enabled: bool,
+    walk_interval: Duration,
+    walk_speed: WalkSpeed,
+    pet_visible: bool,
+    pet_opacity: f64,
+    last_keyboard_input: Instant,
+    typing_phrase: Option<String>,
+    typing_until: Option<Instant>,
+    settings_dirty: bool,
+}
+
+impl PetState {
+    fn new(settings: Settings) -> Self {
+        let now = Instant::now();
+        let mut state = Self {
+            pet_kind: settings.pet_kind,
+            bottom_margin: settings.bottom_margin,
+            right_margin: settings.right_margin,
+            drag_start_bottom: 40,
+            drag_start_right: 80,
+            facing_right: true,
+            happy_until: None,
+            bounce_until: None,
+            walking: false,
+            walk_phase: 0,
+            next_walk: now,
+            walk_until: None,
+            active_walk_duration: settings.walk_speed.duration(),
+            screen_width: PET_SIZE,
+            screen_height: PET_WINDOW_HEIGHT,
+            walk_start_bottom: settings.bottom_margin,
+            walk_start_right: settings.right_margin,
+            walk_target_bottom: settings.bottom_margin,
+            walk_target_right: settings.right_margin,
+            wandering_enabled: settings.wandering_enabled,
+            walk_interval: settings.walk_interval,
+            walk_speed: settings.walk_speed,
+            pet_visible: settings.pet_visible,
+            pet_opacity: 1.0,
+            last_keyboard_input: now,
+            typing_phrase: None,
+            typing_until: None,
+            settings_dirty: false,
+        };
+        state.schedule_next_walk(now);
+        state
+    }
+
+    fn jump(&mut self) {
+        let now = Instant::now();
+        self.happy_until = Some(now + Duration::from_millis(1200));
+        self.bounce_until = Some(now + Duration::from_millis(520));
+    }
+
+    fn typing_pulse(&mut self) {
+        let phrases = ["grr", "@!#%", "roar", "gao"];
+        let phrase = phrases[rand::rng().random_range(0..phrases.len())];
+        let now = Instant::now();
+        self.last_keyboard_input = now;
+        self.pet_opacity = 1.0;
+        self.typing_phrase = Some(phrase.to_string());
+        self.typing_until = Some(now + Duration::from_millis(850));
+        self.happy_until = Some(now + Duration::from_millis(1200));
+    }
+
+    fn start_walk(&mut self) {
+        let mut rng = rand::rng();
+        self.walk_start_bottom = self.bottom_margin;
+        self.walk_start_right = self.right_margin;
+        let angle = rng.random_range(0.0..std::f64::consts::TAU);
+        let distance = rng.random_range(120.0..=420.0);
+        let (max_right, max_bottom) = self.max_margins();
+        self.walk_target_bottom =
+            (self.bottom_margin + (angle.sin() * distance).round() as i32).clamp(0, max_bottom);
+        self.walk_target_right =
+            (self.right_margin + (angle.cos() * distance).round() as i32).clamp(0, max_right);
+        self.walking = true;
+        self.walk_phase = 0;
+        let now = Instant::now();
+        self.active_walk_duration = self.walk_speed.duration();
+        self.walk_until = Some(now + self.active_walk_duration);
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        self.happy_until = self.happy_until.filter(|until| *until > now);
+        self.bounce_until = self.bounce_until.filter(|until| *until > now);
+        self.typing_until = self.typing_until.filter(|until| *until > now);
+        if self.typing_until.is_none() {
+            self.typing_phrase = None;
+        }
+        self.update_idle_fade(now);
+
+        if self.wandering_enabled && !self.walking && now >= self.next_walk {
+            self.start_walk();
+        }
+
+        if let Some(walk_until) = self.walk_until {
+            if now >= walk_until {
+                self.bottom_margin = self.walk_target_bottom;
+                self.right_margin = self.walk_target_right;
+                self.walking = false;
+                self.walk_until = None;
+                self.walk_phase = 0;
+                self.settings_dirty = true;
+                self.schedule_next_walk(now);
+            } else {
+                let duration = walk_until.duration_since(now).as_millis() as f64;
+                let total = self.active_walk_duration.as_millis() as f64;
+                let progress = 1.0 - (duration / total).clamp(0.0, 1.0);
+                self.bottom_margin =
+                    lerp_i32(self.walk_start_bottom, self.walk_target_bottom, progress);
+                self.right_margin =
+                    lerp_i32(self.walk_start_right, self.walk_target_right, progress);
+                self.walk_phase = ((progress * 8.0) as u8) % 4;
+            }
+        }
+    }
+
+    fn bounce_offset(&self) -> i32 {
+        let Some(until) = self.bounce_until else {
+            return 0;
+        };
+        let remaining = until.duration_since(Instant::now()).as_millis() as f64;
+        let progress = 1.0 - (remaining / 520.0).clamp(0.0, 1.0);
+        let arc = (std::f64::consts::PI * progress).sin();
+        (arc * 48.0) as i32
+    }
+
+    fn set_screen_bounds(&mut self, screen_width: i32, screen_height: i32) {
+        self.screen_width = screen_width.max(PET_SIZE);
+        self.screen_height = screen_height.max(PET_WINDOW_HEIGHT);
+        self.keep_on_screen();
+    }
+
+    fn update_facing(&mut self) {
+        let split_margin = (self.screen_width - PET_SIZE).max(0) / 2;
+        self.facing_right = self.right_margin > split_margin;
+    }
+
+    fn set_walk_interval(&mut self, interval: Duration) {
+        self.walk_interval = interval;
+        self.schedule_next_walk(Instant::now());
+        self.settings_dirty = true;
+    }
+
+    fn set_walk_speed(&mut self, speed: WalkSpeed) {
+        self.walk_speed = speed;
+        self.settings_dirty = true;
+    }
+
+    fn set_pet_kind(&mut self, pet_kind: PetKind) {
+        self.pet_kind = pet_kind;
+        self.settings_dirty = true;
+    }
+
+    fn set_visible(&mut self, visible: bool) {
+        self.pet_visible = visible;
+        self.settings_dirty = true;
+    }
+
+    fn set_wandering(&mut self, enabled: bool) {
+        self.wandering_enabled = enabled;
+        self.schedule_next_walk(Instant::now());
+        self.settings_dirty = true;
+    }
+
+    fn schedule_next_walk(&mut self, now: Instant) {
+        self.next_walk = now + self.walk_interval;
+    }
+
+    fn keep_on_screen(&mut self) {
+        let (max_right, max_bottom) = self.max_margins();
+        self.right_margin = self.right_margin.clamp(0, max_right);
+        self.bottom_margin = self.bottom_margin.clamp(0, max_bottom);
+        self.walk_target_right = self.walk_target_right.clamp(0, max_right);
+        self.walk_target_bottom = self.walk_target_bottom.clamp(0, max_bottom);
+    }
+
+    fn max_margins(&self) -> (i32, i32) {
+        (
+            (self.screen_width - PET_SIZE).max(0),
+            (self.screen_height - PET_WINDOW_HEIGHT).max(0),
+        )
+    }
+
+    fn update_idle_fade(&mut self, now: Instant) {
+        let target = if now.duration_since(self.last_keyboard_input) >= KEYBOARD_IDLE_TIMEOUT {
+            0.0
+        } else {
+            1.0
+        };
+
+        if self.pet_opacity < target {
+            self.pet_opacity = (self.pet_opacity + FADE_STEP).min(target);
+        } else if self.pet_opacity > target {
+            self.pet_opacity = (self.pet_opacity - FADE_STEP).max(target);
+        }
+    }
+}
+
+fn main() -> glib::ExitCode {
+    let manifest = load_manifest("assets/pets/dino/manifest.json");
+    println!(
+        "Loaded pet: {} ({}, {}x{}, scale {})",
+        manifest.name,
+        manifest.id,
+        manifest.sprite_size[0],
+        manifest.sprite_size[1],
+        manifest.scale
+    );
+
+    let app = gtk::Application::builder()
+        .application_id("dev.tangonine.rust-pet")
+        .build();
+
+    app.connect_activate(build_ui);
+    app.run()
+}
+
+fn build_ui(app: &gtk::Application) {
+    install_css();
+
+    let settings = load_settings();
+    let state = Rc::new(RefCell::new(PetState::new(settings.clone())));
+    let typing_events = start_typing_listener();
+    let (command_tx, command_rx) = mpsc::channel();
+    let tray_handle = start_status_notifier(command_tx, &settings);
+    let pet_window = build_pet_window(app, Rc::clone(&state));
+
+    pet_window.present();
+
+    let draw_area = pet_window
+        .child()
+        .and_downcast::<gtk::DrawingArea>()
+        .expect("pet window child should be a drawing area");
+    let app = app.clone();
+
+    glib::timeout_add_local(Duration::from_millis(120), move || {
+        let mut state = state.borrow_mut();
+        for _ in typing_events.try_iter() {
+            state.typing_pulse();
+        }
+        for command in command_rx.try_iter() {
+            match command {
+                PetCommand::SetPetKind(pet_kind) => state.set_pet_kind(pet_kind),
+                PetCommand::SetVisible(visible) => state.set_visible(visible),
+                PetCommand::SetWandering(enabled) => {
+                    state.set_wandering(enabled);
+                }
+                PetCommand::SetWalkInterval(interval) => state.set_walk_interval(interval),
+                PetCommand::SetWalkSpeed(speed) => state.set_walk_speed(speed),
+                PetCommand::Jump => state.jump(),
+                PetCommand::Quit => {
+                    save_settings(&Settings::from_state(&state));
+                    app.quit();
+                    return glib::ControlFlow::Break;
+                }
+            }
+        }
+        state.tick();
+        if let Some((screen_width, screen_height)) = monitor_size(&pet_window) {
+            state.set_screen_bounds(screen_width, screen_height);
+        }
+        state.update_facing();
+        let (_, max_bottom) = state.max_margins();
+        pet_window.set_margin(
+            Edge::Bottom,
+            (state.bottom_margin + state.bounce_offset()).clamp(0, max_bottom),
+        );
+        pet_window.set_margin(Edge::Right, state.right_margin);
+        pet_window.set_opacity(state.pet_opacity);
+        pet_window.set_visible(state.pet_visible && state.pet_opacity > 0.01);
+        draw_area.queue_draw();
+        if state.settings_dirty {
+            save_settings(&Settings::from_state(&state));
+            state.settings_dirty = false;
+        }
+        let _keep_tray_alive = &tray_handle;
+        glib::ControlFlow::Continue
+    });
+}
+
+fn build_pet_window(
+    app: &gtk::Application,
+    state: Rc<RefCell<PetState>>,
+) -> gtk::ApplicationWindow {
+    let window = gtk::ApplicationWindow::builder()
+        .application(app)
+        .title("Rust Pet")
+        .default_width(PET_SIZE)
+        .default_height(PET_WINDOW_HEIGHT)
+        .decorated(false)
+        .resizable(false)
+        .css_classes(["pet-window"])
+        .build();
+
+    window.init_layer_shell();
+    window.set_namespace(Some("rust-pet"));
+    window.set_layer(Layer::Overlay);
+    window.set_keyboard_mode(KeyboardMode::None);
+    window.set_anchor(Edge::Bottom, true);
+    window.set_anchor(Edge::Right, true);
+    window.set_margin(Edge::Bottom, state.borrow().bottom_margin);
+    window.set_margin(Edge::Right, state.borrow().right_margin);
+    window.set_exclusive_zone(0);
+
+    let draw_area = gtk::DrawingArea::builder()
+        .width_request(PET_SIZE)
+        .height_request(PET_WINDOW_HEIGHT)
+        .build();
+
+    let draw_state = Rc::clone(&state);
+    draw_area.set_draw_func(move |_, cr, width, height| {
+        draw_pet(cr, width, height, &draw_state.borrow());
+    });
+
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_PRIMARY);
+    let click_state = Rc::clone(&state);
+    click.connect_pressed(move |_, _, _, _| {
+        click_state.borrow_mut().jump();
+    });
+    draw_area.add_controller(click);
+
+    let drag = gtk::GestureDrag::new();
+    let begin_state = Rc::clone(&state);
+    drag.connect_drag_begin(move |_, _, _| {
+        let mut state = begin_state.borrow_mut();
+        state.drag_start_bottom = state.bottom_margin;
+        state.drag_start_right = state.right_margin;
+        state.walking = false;
+        state.walk_until = None;
+    });
+    let update_state = Rc::clone(&state);
+    drag.connect_drag_update(move |_, dx, dy| {
+        let mut state = update_state.borrow_mut();
+        let (max_right, max_bottom) = state.max_margins();
+        state.right_margin = (state.drag_start_right - dx.round() as i32).clamp(0, max_right);
+        state.bottom_margin = (state.drag_start_bottom - dy.round() as i32).clamp(0, max_bottom);
+    });
+    let end_state = Rc::clone(&state);
+    drag.connect_drag_end(move |_, _, _| {
+        end_state.borrow_mut().settings_dirty = true;
+    });
+    draw_area.add_controller(drag);
+
+    window.set_child(Some(&draw_area));
+    window
+}
+
+fn draw_pet(cr: &cairo::Context, width: i32, height: i32, state: &PetState) {
+    cr.save().expect("save cairo state");
+    cr.set_operator(cairo::Operator::Clear);
+    cr.paint().expect("clear pet window");
+    cr.restore().expect("restore cairo state");
+
+    let scale = (width as f64 / PET_SIZE as f64)
+        .min(height as f64 / PET_WINDOW_HEIGHT as f64)
+        .max(1.0);
+    cr.scale(scale, scale);
+
+    if let Some(phrase) = &state.typing_phrase {
+        draw_speech_bubble(cr, phrase);
+    }
+
+    cr.save().expect("save bubble-space transform");
+    cr.translate(0.0, BUBBLE_SPACE as f64);
+
+    cr.save().expect("save pet transform");
+    if state.facing_right {
+        cr.translate(PET_SIZE as f64, 0.0);
+        cr.scale(-1.0, 1.0);
+    }
+
+    rounded_rect(cr, 34.0, 146.0, 108.0, 14.0, 7.0);
+    set_hex(cr, "#33000000");
+    cr.fill().expect("draw shadow");
+
+    let happy = state.happy_until.is_some();
+    let typing = state.typing_phrase.is_some();
+    let animation_phase = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis())
+        / 160
+        % 2
+        == 0;
+    let blink_closed = typing && animation_phase;
+    let walking = state.walking;
+    let step_forward = walking && state.walk_phase % 4 < 2;
+    if state.pet_kind == PetKind::Ghost {
+        draw_ghost(cr, typing, walking, animation_phase);
+        cr.restore().expect("restore pet transform");
+        cr.restore().expect("restore bubble-space transform");
+        return;
+    }
+    if state.pet_kind == PetKind::Octopus {
+        draw_octopus(cr, typing, walking, state.walk_phase, animation_phase);
+        cr.restore().expect("restore pet transform");
+        cr.restore().expect("restore bubble-space transform");
+        return;
+    }
+
+    let (normal, happy_color, dark, light, belly, cheek) = match state.pet_kind {
+        PetKind::Dino => (
+            "#3aa35f", "#56c271", "#1d6b43", "#8ddf8a", "#d6f6a5", "#ff8f87",
+        ),
+        PetKind::Ghost => unreachable!("ghost is drawn by draw_ghost"),
+        PetKind::Octopus => unreachable!("octopus is drawn by draw_octopus"),
+    };
+    let orange = if happy { happy_color } else { normal };
+
+    let outline = "#1b120b";
+    let blue = "#1f67d8";
+    let sky = "#7fc8ff";
+    let white = "#fff6df";
+    let yellow = "#ffd51f";
+    let flame = "#ff471c";
+
+    cells(
+        cr,
+        &[
+            [26, 22, 5, 2],
+            [30, 21, 4, 2],
+            [33, 19, 3, 2],
+            [35, 17, 2, 3],
+            [36, 15, 2, 3],
+            [36, 13, 2, 2],
+        ],
+        outline,
+    );
+    cells(
+        cr,
+        &[
+            [25, 23, 6, 3],
+            [30, 22, 4, 3],
+            [33, 20, 3, 3],
+            [35, 18, 2, 2],
+            [36, 16, 2, 2],
+            [37, 14, 1, 2],
+        ],
+        orange,
+    );
+    cells(cr, &[[27, 23, 4, 1], [31, 22, 3, 1], [34, 20, 1, 1]], light);
+    cells(cr, &[[27, 25, 4, 1], [31, 24, 3, 1], [34, 22, 1, 1]], dark);
+
+    if typing {
+        cells(
+            cr,
+            &[
+                [38, 0, 2, 2],
+                [37, 2, 4, 3],
+                [35, 5, 7, 4],
+                [34, 9, 9, 5],
+                [35, 14, 8, 5],
+                [37, 19, 4, 2],
+            ],
+            outline,
+        );
+        cells(
+            cr,
+            &[
+                [38, 1, 2, 3],
+                [37, 4, 4, 4],
+                [35, 7, 7, 5],
+                [36, 12, 7, 5],
+                [37, 17, 4, 4],
+            ],
+            flame,
+        );
+        cells(
+            cr,
+            &[[39, 4, 1, 4], [38, 8, 3, 5], [37, 13, 5, 4], [38, 17, 3, 3]],
+            yellow,
+        );
+        cells(cr, &[[39, 10, 1, 5], [38, 15, 3, 3]], "#fff36a");
+    } else {
+        cells(
+            cr,
+            &[[37, 10, 3, 3], [36, 13, 5, 4], [37, 17, 3, 4]],
+            outline,
+        );
+        cells(cr, &[[38, 9, 2, 4], [37, 12, 4, 5], [36, 16, 6, 4]], flame);
+        cells(
+            cr,
+            &[[39, 12, 1, 4], [38, 15, 3, 4], [37, 18, 4, 2]],
+            yellow,
+        );
+    }
+
+    cells(
+        cr,
+        &[
+            [8, 3, 9, 1],
+            [6, 4, 14, 1],
+            [5, 5, 17, 1],
+            [4, 6, 19, 7],
+            [5, 13, 17, 2],
+            [6, 15, 14, 2],
+            [8, 17, 10, 1],
+        ],
+        outline,
+    );
+    cells(
+        cr,
+        &[
+            [7, 4, 11, 1],
+            [6, 5, 14, 1],
+            [5, 6, 16, 7],
+            [6, 13, 14, 2],
+            [8, 15, 10, 2],
+        ],
+        orange,
+    );
+    cells(
+        cr,
+        &[[7, 5, 7, 1], [5, 7, 8, 5], [7, 13, 7, 2], [10, 15, 5, 1]],
+        light,
+    );
+    cells(cr, &[[18, 6, 3, 2], [19, 8, 2, 5], [17, 14, 3, 2]], dark);
+    cells(
+        cr,
+        &[[5, 13, 2, 2], [3, 14, 4, 3], [5, 17, 6, 2], [8, 19, 6, 1]],
+        outline,
+    );
+    cells(cr, &[[4, 15, 6, 2], [6, 17, 7, 1]], orange);
+    cell(cr, 16, 12, 2, 1, "#5a190c");
+    cell(cr, 15, 13, 4, 1, white);
+
+    if typing {
+        if blink_closed {
+            cell(cr, 16, 8, 4, 1, outline);
+            cell(cr, 15, 9, 1, 1, outline);
+        } else {
+            cells(cr, &[[16, 7, 4, 5]], outline);
+            cells(cr, &[[17, 8, 2, 4]], blue);
+            cell(cr, 18, 8, 1, 2, sky);
+            cell(cr, 18, 7, 1, 1, white);
+        }
+    } else if happy {
+        cell(cr, 16, 8, 4, 1, outline);
+        cell(cr, 15, 9, 1, 1, outline);
+    } else {
+        cells(cr, &[[16, 7, 4, 5]], outline);
+        cells(cr, &[[17, 8, 2, 4]], blue);
+        cell(cr, 18, 8, 1, 2, sky);
+        cell(cr, 18, 7, 1, 1, white);
+    }
+    cell(cr, 13, 11, 1, 4, cheek);
+
+    cells(
+        cr,
+        &[
+            [10, 17, 12, 2],
+            [8, 19, 17, 2],
+            [7, 21, 19, 6],
+            [8, 27, 17, 4],
+            [10, 31, 13, 2],
+        ],
+        outline,
+    );
+    cells(
+        cr,
+        &[
+            [10, 18, 11, 2],
+            [9, 20, 15, 6],
+            [9, 26, 15, 4],
+            [11, 30, 11, 2],
+        ],
+        orange,
+    );
+    cells(
+        cr,
+        &[[12, 21, 8, 2], [11, 23, 10, 7], [12, 30, 8, 2]],
+        belly,
+    );
+    cells(
+        cr,
+        &[
+            [20, 20, 4, 2],
+            [22, 18, 4, 2],
+            [24, 17, 3, 1],
+            [26, 16, 2, 1],
+        ],
+        outline,
+    );
+    cells(
+        cr,
+        &[[20, 21, 4, 1], [22, 19, 4, 1], [24, 18, 2, 1]],
+        orange,
+    );
+    cells(cr, &[[5, 21, 5, 2], [3, 23, 7, 3], [2, 25, 4, 2]], outline);
+    cells(cr, &[[5, 22, 4, 1], [4, 23, 6, 2], [3, 25, 3, 1]], orange);
+
+    if !walking {
+        cells(cr, &[[7, 31, 6, 5], [5, 35, 7, 2], [4, 37, 4, 2]], outline);
+        cells(cr, &[[8, 31, 4, 5], [6, 35, 5, 1], [5, 37, 3, 1]], orange);
+        cells(cr, &[[21, 31, 5, 6], [21, 37, 8, 2]], outline);
+        cells(
+            cr,
+            &[[22, 31, 3, 6], [22, 37, 2, 1], [27, 37, 1, 1]],
+            orange,
+        );
+    } else if step_forward {
+        cells(cr, &[[6, 31, 5, 4], [4, 35, 7, 2], [2, 37, 6, 2]], outline);
+        cells(cr, &[[7, 31, 3, 4], [5, 35, 5, 1], [3, 37, 4, 1]], orange);
+        cells(
+            cr,
+            &[[22, 31, 4, 5], [24, 36, 5, 2], [28, 38, 4, 1]],
+            outline,
+        );
+        cells(
+            cr,
+            &[[23, 31, 2, 5], [25, 36, 3, 1], [29, 38, 2, 1]],
+            orange,
+        );
+    } else {
+        cells(cr, &[[9, 31, 4, 6], [6, 37, 7, 2]], outline);
+        cells(cr, &[[10, 31, 2, 6], [7, 37, 4, 1]], orange);
+        cells(
+            cr,
+            &[[20, 31, 5, 4], [18, 35, 7, 2], [17, 37, 6, 2]],
+            outline,
+        );
+        cells(
+            cr,
+            &[[21, 31, 3, 4], [19, 35, 5, 1], [18, 37, 4, 1]],
+            orange,
+        );
+    }
+
+    cells(
+        cr,
+        &[
+            [18, 26, 1, 5],
+            [22, 25, 1, 5],
+            [8, 28, 1, 4],
+            [12, 30, 1, 2],
+        ],
+        cheek,
+    );
+    cells(cr, &[[9, 26, 1, 1], [23, 23, 1, 1], [25, 21, 1, 1]], light);
+    cr.restore().expect("restore pet transform");
+
+    cr.restore().expect("restore bubble-space transform");
+}
+
+fn install_css() {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data(
+        r#"
+        window.pet-window {
+            background: transparent;
+        }
+        "#,
+    );
+    gtk::style_context_add_provider_for_display(
+        &gdk::Display::default().expect("display should exist"),
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
+fn draw_ghost(cr: &cairo::Context, typing: bool, walking: bool, blink_closed: bool) {
+    let outline = "#101018";
+    let body = if walking { "#3b6cff" } else { "#d83a3a" };
+    let highlight = if walking { "#79a7ff" } else { "#ff7777" };
+    let eye = "#fff8ee";
+    let pupil = "#18205a";
+
+    cells(
+        cr,
+        &[
+            [9, 13, 2, 15],
+            [11, 9, 2, 4],
+            [13, 7, 14, 2],
+            [27, 9, 2, 4],
+            [29, 13, 2, 15],
+            [8, 28, 24, 5],
+            [8, 33, 4, 4],
+            [14, 33, 4, 4],
+            [22, 33, 4, 4],
+            [28, 33, 4, 4],
+        ],
+        outline,
+    );
+    cells(
+        cr,
+        &[
+            [11, 13, 18, 15],
+            [13, 9, 14, 4],
+            [10, 28, 20, 5],
+            [11, 33, 3, 2],
+            [18, 33, 4, 2],
+            [26, 33, 3, 2],
+        ],
+        body,
+    );
+    cells(
+        cr,
+        &[[13, 11, 5, 3], [11, 17, 3, 9], [14, 29, 5, 2]],
+        highlight,
+    );
+
+    if typing || walking {
+        let left_wave = if blink_closed {
+            [[15, 16, 2, 1], [17, 15, 2, 1], [19, 16, 2, 1]]
+        } else {
+            [[15, 15, 2, 1], [17, 16, 2, 1], [19, 15, 2, 1]]
+        };
+        let right_wave = if blink_closed {
+            [[24, 16, 2, 1], [26, 15, 2, 1], [28, 16, 2, 1]]
+        } else {
+            [[24, 15, 2, 1], [26, 16, 2, 1], [28, 15, 2, 1]]
+        };
+        cells(cr, &left_wave, eye);
+        cells(cr, &right_wave, eye);
+        cells(cr, &[[16, 18, 4, 1], [25, 18, 4, 1]], pupil);
+    } else {
+        cells(cr, &[[14, 14, 7, 7], [23, 14, 7, 7]], eye);
+        cells(cr, &[[15, 16, 3, 3], [24, 16, 3, 3]], pupil);
+    }
+}
+
+fn draw_octopus(
+    cr: &cairo::Context,
+    typing: bool,
+    walking: bool,
+    walk_phase: u8,
+    animation_phase: bool,
+) {
+    let outline = "#1b1016";
+    let red = "#d9363e";
+    let red_light = "#ff7377";
+    let red_dark = "#8f1f2d";
+    let eye = "#fff8ee";
+    let pupil = "#16203f";
+    let leg_forward = walking && walk_phase % 4 < 2;
+
+    cells(
+        cr,
+        &[
+            [10, 10, 2, 17],
+            [12, 7, 4, 3],
+            [16, 5, 13, 2],
+            [29, 7, 4, 3],
+            [33, 10, 2, 17],
+            [11, 27, 23, 5],
+            [9, 32, 7, 3],
+            [16, 32, 7, 3],
+            [23, 32, 7, 3],
+            [30, 32, 7, 3],
+        ],
+        outline,
+    );
+    cells(
+        cr,
+        &[[12, 10, 21, 17], [16, 7, 13, 3], [13, 27, 19, 5]],
+        red,
+    );
+    cells(
+        cr,
+        &[[14, 11, 5, 4], [12, 17, 3, 9], [17, 28, 7, 2]],
+        red_light,
+    );
+    cells(cr, &[[30, 13, 2, 13], [25, 28, 7, 2]], red_dark);
+
+    if leg_forward {
+        cells(
+            cr,
+            &[
+                [9, 33, 6, 4],
+                [17, 32, 5, 6],
+                [25, 33, 5, 4],
+                [32, 32, 5, 6],
+            ],
+            outline,
+        );
+        cells(
+            cr,
+            &[
+                [10, 33, 4, 3],
+                [18, 32, 3, 5],
+                [26, 33, 3, 3],
+                [33, 32, 3, 5],
+            ],
+            red,
+        );
+    } else {
+        cells(
+            cr,
+            &[
+                [10, 32, 5, 6],
+                [17, 33, 5, 4],
+                [25, 32, 5, 6],
+                [31, 33, 6, 4],
+            ],
+            outline,
+        );
+        cells(
+            cr,
+            &[
+                [11, 32, 3, 5],
+                [18, 33, 3, 3],
+                [26, 32, 3, 5],
+                [32, 33, 4, 3],
+            ],
+            red,
+        );
+    }
+
+    let eye_shift = if typing && animation_phase {
+        2
+    } else if typing {
+        -2
+    } else {
+        0
+    };
+    cells(cr, &[[15, 14, 7, 8], [25, 14, 7, 8]], eye);
+    cells(
+        cr,
+        &[[17 + eye_shift, 17, 3, 3], [27 + eye_shift, 17, 3, 3]],
+        pupil,
+    );
+}
+
+fn load_manifest(path: impl AsRef<Path>) -> PetManifest {
+    let data = fs::read_to_string(path).expect("default pet manifest should exist");
+    serde_json::from_str(&data).expect("default pet manifest should be valid")
+}
+
+fn start_status_notifier(
+    tx: Sender<PetCommand>,
+    settings: &Settings,
+) -> Option<ksni::blocking::Handle<PetTray>> {
+    let tray = PetTray {
+        tx,
+        selected_pet: pet_index(settings.pet_kind),
+        pet_visible: settings.pet_visible,
+        wandering_enabled: settings.wandering_enabled,
+        selected_interval: walk_interval_index(settings.walk_interval),
+        selected_speed: walk_speed_index(settings.walk_speed),
+    };
+
+    match tray.assume_sni_available(true).spawn() {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            eprintln!("status notifier unavailable: {error}");
+            None
+        }
+    }
+}
+
+struct PetTray {
+    tx: Sender<PetCommand>,
+    selected_pet: usize,
+    pet_visible: bool,
+    wandering_enabled: bool,
+    selected_interval: usize,
+    selected_speed: usize,
+}
+
+impl PetTray {
+    fn send(&self, command: PetCommand) {
+        let _ = self.tx.send(command);
+    }
+}
+
+impl ksni::Tray for PetTray {
+    const MENU_ON_ACTIVATE: bool = true;
+
+    fn id(&self) -> String {
+        "rust-pet".into()
+    }
+
+    fn title(&self) -> String {
+        "Rust Pet".into()
+    }
+
+    fn icon_name(&self) -> String {
+        "applications-games".into()
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        vec![pet_tray_icon()]
+    }
+
+    fn tool_tip(&self) -> ksni::ToolTip {
+        ksni::ToolTip {
+            title: "Rust Pet".into(),
+            description: "Desktop pet controls".into(),
+            icon_pixmap: self.icon_pixmap(),
+            ..Default::default()
+        }
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.pet_visible = !self.pet_visible;
+        self.send(PetCommand::SetVisible(self.pet_visible));
+    }
+
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        vec![
+            SubMenu {
+                label: "Pet".into(),
+                submenu: vec![
+                    RadioGroup {
+                        selected: self.selected_pet,
+                        select: Box::new(|tray: &mut Self, index| {
+                            tray.selected_pet = index;
+                            tray.send(PetCommand::SetPetKind(PET_OPTIONS[index]));
+                        }),
+                        options: PET_OPTIONS
+                            .iter()
+                            .map(|pet_kind| RadioItem {
+                                label: pet_kind.label().into(),
+                                ..Default::default()
+                            })
+                            .collect(),
+                    }
+                    .into(),
+                ],
+                ..Default::default()
+            }
+            .into(),
+            CheckmarkItem {
+                label: "Show pet".into(),
+                checked: self.pet_visible,
+                activate: Box::new(|tray: &mut Self| {
+                    tray.pet_visible = !tray.pet_visible;
+                    tray.send(PetCommand::SetVisible(tray.pet_visible));
+                }),
+                ..Default::default()
+            }
+            .into(),
+            CheckmarkItem {
+                label: "Wander".into(),
+                checked: self.wandering_enabled,
+                activate: Box::new(|tray: &mut Self| {
+                    tray.wandering_enabled = !tray.wandering_enabled;
+                    tray.send(PetCommand::SetWandering(tray.wandering_enabled));
+                }),
+                ..Default::default()
+            }
+            .into(),
+            SubMenu {
+                label: "Walk interval".into(),
+                submenu: vec![
+                    RadioGroup {
+                        selected: self.selected_interval,
+                        select: Box::new(|tray: &mut Self, index| {
+                            tray.selected_interval = index;
+                            let interval = walk_interval_options()[index].2;
+                            tray.send(PetCommand::SetWalkInterval(interval));
+                        }),
+                        options: walk_interval_options()
+                            .iter()
+                            .map(|(_, label, _)| RadioItem {
+                                label: (*label).into(),
+                                ..Default::default()
+                            })
+                            .collect(),
+                    }
+                    .into(),
+                ],
+                ..Default::default()
+            }
+            .into(),
+            SubMenu {
+                label: "Walk speed".into(),
+                submenu: vec![
+                    RadioGroup {
+                        selected: self.selected_speed,
+                        select: Box::new(|tray: &mut Self, index| {
+                            tray.selected_speed = index;
+                            tray.send(PetCommand::SetWalkSpeed(WALK_SPEED_OPTIONS[index]));
+                        }),
+                        options: WALK_SPEED_OPTIONS
+                            .iter()
+                            .map(|speed| RadioItem {
+                                label: speed.label().into(),
+                                ..Default::default()
+                            })
+                            .collect(),
+                    }
+                    .into(),
+                ],
+                ..Default::default()
+            }
+            .into(),
+            ksni::MenuItem::Separator,
+            StandardItem {
+                label: "Jump".into(),
+                activate: Box::new(|tray: &mut Self| {
+                    tray.send(PetCommand::Jump);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Quit".into(),
+                activate: Box::new(|tray: &mut Self| {
+                    tray.send(PetCommand::Quit);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ]
+    }
+}
+
+fn monitor_size(window: &gtk::ApplicationWindow) -> Option<(i32, i32)> {
+    let surface = window.surface()?;
+    let display = gdk::Display::default()?;
+    let geometry = display.monitor_at_surface(&surface)?.geometry();
+    Some((geometry.width(), geometry.height()))
+}
+
+fn start_typing_listener() -> Receiver<()> {
+    let (tx, rx) = mpsc::channel();
+
+    if env::var("RUST_PET_TYPING_DEMO").as_deref() == Ok("1") {
+        thread::spawn(move || {
+            loop {
+                if tx.send(()).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(450));
+            }
+        });
+        return rx;
+    }
+
+    thread::spawn(move || {
+        let keyboard_paths = keyboard_devices();
+        if keyboard_paths.is_empty() {
+            eprintln!("typing listener found no readable keyboard devices under /dev/input");
+            return;
+        }
+
+        for path in keyboard_paths {
+            let tx = tx.clone();
+            thread::spawn(move || listen_to_keyboard(path, tx));
+        }
+
+        loop {
+            thread::park();
+        }
+    });
+
+    rx
+}
+
+fn keyboard_devices() -> Vec<PathBuf> {
+    evdev::enumerate()
+        .filter_map(|(path, device)| {
+            if is_keyboard(&device) {
+                Some(path)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn is_keyboard(device: &evdev::Device) -> bool {
+    let Some(keys) = device.supported_keys() else {
+        return false;
+    };
+
+    keys.contains(Key::KEY_A)
+        && keys.contains(Key::KEY_Z)
+        && keys.contains(Key::KEY_SPACE)
+        && keys.contains(Key::KEY_ENTER)
+}
+
+fn listen_to_keyboard(path: PathBuf, tx: mpsc::Sender<()>) {
+    let mut device = match evdev::Device::open(&path) {
+        Ok(device) => device,
+        Err(error) => {
+            eprintln!("typing listener could not open {}: {error}", path.display());
+            return;
+        }
+    };
+
+    loop {
+        match device.fetch_events() {
+            Ok(events) => {
+                for event in events {
+                    if event.value() == 1
+                        && matches!(event.kind(), InputEventKind::Key(key) if is_typing_key(key))
+                        && tx.send(()).is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+            Err(error) => {
+                eprintln!("typing listener failed on {}: {error}", path.display());
+                break;
+            }
+        }
+    }
+}
+
+fn is_typing_key(key: Key) -> bool {
+    matches!(
+        key,
+        Key::KEY_A
+            | Key::KEY_B
+            | Key::KEY_C
+            | Key::KEY_D
+            | Key::KEY_E
+            | Key::KEY_F
+            | Key::KEY_G
+            | Key::KEY_H
+            | Key::KEY_I
+            | Key::KEY_J
+            | Key::KEY_K
+            | Key::KEY_L
+            | Key::KEY_M
+            | Key::KEY_N
+            | Key::KEY_O
+            | Key::KEY_P
+            | Key::KEY_Q
+            | Key::KEY_R
+            | Key::KEY_S
+            | Key::KEY_T
+            | Key::KEY_U
+            | Key::KEY_V
+            | Key::KEY_W
+            | Key::KEY_X
+            | Key::KEY_Y
+            | Key::KEY_Z
+            | Key::KEY_0
+            | Key::KEY_1
+            | Key::KEY_2
+            | Key::KEY_3
+            | Key::KEY_4
+            | Key::KEY_5
+            | Key::KEY_6
+            | Key::KEY_7
+            | Key::KEY_8
+            | Key::KEY_9
+            | Key::KEY_SPACE
+            | Key::KEY_BACKSPACE
+            | Key::KEY_ENTER
+            | Key::KEY_TAB
+            | Key::KEY_COMMA
+            | Key::KEY_DOT
+            | Key::KEY_SLASH
+            | Key::KEY_SEMICOLON
+            | Key::KEY_APOSTROPHE
+            | Key::KEY_LEFTBRACE
+            | Key::KEY_RIGHTBRACE
+            | Key::KEY_MINUS
+            | Key::KEY_EQUAL
+            | Key::KEY_GRAVE
+    )
+}
+
+fn walk_interval_options() -> &'static [(&'static str, &'static str, Duration)] {
+    WALK_INTERVAL_OPTIONS
+}
+
+fn walk_interval_index(interval: Duration) -> usize {
+    walk_interval_options()
+        .iter()
+        .position(|(_, _, candidate)| *candidate == interval)
+        .unwrap_or(0)
+}
+
+fn walk_speed_index(speed: WalkSpeed) -> usize {
+    WALK_SPEED_OPTIONS
+        .iter()
+        .position(|candidate| *candidate == speed)
+        .unwrap_or(1)
+}
+
+fn pet_index(pet_kind: PetKind) -> usize {
+    PET_OPTIONS
+        .iter()
+        .position(|candidate| *candidate == pet_kind)
+        .unwrap_or(0)
+}
+
+fn settings_path() -> Option<PathBuf> {
+    if let Ok(config_home) = env::var("XDG_CONFIG_HOME") {
+        return Some(PathBuf::from(config_home).join("desk-pet/setting.xml"));
+    }
+    env::var("HOME")
+        .ok()
+        .map(|home| PathBuf::from(home).join(".config/desk-pet/setting.xml"))
+}
+
+fn load_settings() -> Settings {
+    let Some(path) = settings_path() else {
+        return Settings::default();
+    };
+    let Ok(xml) = fs::read_to_string(path) else {
+        return Settings::default();
+    };
+
+    let mut settings = Settings::default();
+    if let Some(pet) = xml_tag(&xml, "pet").and_then(|value| PetKind::from_id(&value)) {
+        settings.pet_kind = pet;
+    }
+    if let Some(visible) = xml_tag(&xml, "visible").and_then(|value| value.parse().ok()) {
+        settings.pet_visible = visible;
+    }
+    if let Some(wander) = xml_tag(&xml, "wander").and_then(|value| value.parse().ok()) {
+        settings.wandering_enabled = wander;
+    }
+    if let Some(interval) =
+        xml_tag(&xml, "walk_interval").and_then(|value| walk_interval_from_id(&value))
+    {
+        settings.walk_interval = interval;
+    }
+    if let Some(speed) = xml_tag(&xml, "walk_speed").and_then(|value| WalkSpeed::from_id(&value)) {
+        settings.walk_speed = speed;
+    }
+    if let Some(bottom) = xml_tag(&xml, "bottom_margin").and_then(|value| value.parse().ok()) {
+        settings.bottom_margin = bottom;
+    }
+    if let Some(right) = xml_tag(&xml, "right_margin").and_then(|value| value.parse().ok()) {
+        settings.right_margin = right;
+    }
+    settings
+}
+
+fn save_settings(settings: &Settings) {
+    let Some(path) = settings_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent()
+        && let Err(error) = fs::create_dir_all(parent)
+    {
+        eprintln!(
+            "could not create settings directory {}: {error}",
+            parent.display()
+        );
+        return;
+    }
+
+    let xml = format!(
+        concat!(
+            "<settings>\n",
+            "  <pet>{}</pet>\n",
+            "  <visible>{}</visible>\n",
+            "  <wander>{}</wander>\n",
+            "  <walk_interval>{}</walk_interval>\n",
+            "  <walk_speed>{}</walk_speed>\n",
+            "  <bottom_margin>{}</bottom_margin>\n",
+            "  <right_margin>{}</right_margin>\n",
+            "</settings>\n"
+        ),
+        settings.pet_kind.id(),
+        settings.pet_visible,
+        settings.wandering_enabled,
+        walk_interval_id(settings.walk_interval),
+        settings.walk_speed.id(),
+        settings.bottom_margin,
+        settings.right_margin,
+    );
+
+    if let Err(error) = fs::write(&path, xml) {
+        eprintln!("could not write settings {}: {error}", path.display());
+    }
+}
+
+fn xml_tag(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let end = xml[start..].find(&close)? + start;
+    Some(xml[start..end].trim().to_string())
+}
+
+fn walk_interval_id(interval: Duration) -> &'static str {
+    walk_interval_options()
+        .iter()
+        .find(|(_, _, candidate)| *candidate == interval)
+        .map_or("15m", |(id, _, _)| *id)
+}
+
+fn walk_interval_from_id(id: &str) -> Option<Duration> {
+    walk_interval_options()
+        .iter()
+        .find(|(candidate_id, _, _)| *candidate_id == id)
+        .map(|(_, _, interval)| *interval)
+}
+
+fn pet_tray_icon() -> ksni::Icon {
+    let width = 32;
+    let height = 32;
+    let mut data = vec![0u8; width * height * 4];
+
+    for y in 0..height {
+        for x in 0..width {
+            let dx = x as i32 - 15;
+            let dy = y as i32 - 17;
+            let color = if dx * dx + dy * dy <= 9 * 9 {
+                Some([255, 243, 109, 47])
+            } else if (15..=18).contains(&x) && (3..=14).contains(&y) {
+                Some([255, 255, 71, 28])
+            } else if (16..=17).contains(&x) && (7..=14).contains(&y) {
+                Some([255, 255, 213, 31])
+            } else {
+                None
+            };
+
+            if let Some([a, r, g, b]) = color {
+                let offset = (y * width + x) * 4;
+                data[offset] = a;
+                data[offset + 1] = r;
+                data[offset + 2] = g;
+                data[offset + 3] = b;
+            }
+        }
+    }
+
+    ksni::Icon {
+        width: width as i32,
+        height: height as i32,
+        data,
+    }
+}
+
+fn lerp_i32(from: i32, to: i32, progress: f64) -> i32 {
+    (from as f64 + (to - from) as f64 * progress) as i32
+}
+
+fn cells(cr: &cairo::Context, rects: &[[i32; 4]], color: &str) {
+    for [x, y, w, h] in rects {
+        cell(cr, *x, *y, *w, *h, color);
+    }
+}
+
+fn cell(cr: &cairo::Context, x: i32, y: i32, w: i32, h: i32, color: &str) {
+    set_hex(cr, color);
+    cr.rectangle(
+        (x * 4) as f64,
+        (y * 4) as f64,
+        (w * 4) as f64,
+        (h * 4) as f64,
+    );
+    cr.fill().expect("draw pixel cell");
+}
+
+fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {
+    let degrees = std::f64::consts::PI / 180.0;
+    cr.new_sub_path();
+    cr.arc(
+        x + w - radius,
+        y + radius,
+        radius,
+        -90.0 * degrees,
+        0.0 * degrees,
+    );
+    cr.arc(
+        x + w - radius,
+        y + h - radius,
+        radius,
+        0.0 * degrees,
+        90.0 * degrees,
+    );
+    cr.arc(
+        x + radius,
+        y + h - radius,
+        radius,
+        90.0 * degrees,
+        180.0 * degrees,
+    );
+    cr.arc(
+        x + radius,
+        y + radius,
+        radius,
+        180.0 * degrees,
+        270.0 * degrees,
+    );
+    cr.close_path();
+}
+
+fn draw_speech_bubble(cr: &cairo::Context, phrase: &str) {
+    let x = 50.0;
+    rounded_rect(cr, x, 0.0, 74.0, 34.0, 10.0);
+    set_hex(cr, "#fefae0");
+    cr.fill_preserve().expect("draw speech bubble");
+    set_hex(cr, "#1d3557");
+    cr.set_line_width(2.0);
+    cr.stroke().expect("draw speech bubble border");
+
+    set_hex(cr, "#1d3557");
+    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    cr.set_font_size(13.0);
+    let extents = cr.text_extents(phrase).expect("measure speech text");
+    cr.move_to(
+        x + (74.0 - extents.width()) / 2.0 - extents.x_bearing(),
+        20.5 - extents.y_bearing() / 2.0,
+    );
+    cr.show_text(phrase).expect("draw speech text");
+}
+
+fn set_hex(cr: &cairo::Context, color: &str) {
+    let color = color.trim_start_matches('#');
+    let (r, g, b, a) = match color.len() {
+        6 => (
+            u8::from_str_radix(&color[0..2], 16).expect("red"),
+            u8::from_str_radix(&color[2..4], 16).expect("green"),
+            u8::from_str_radix(&color[4..6], 16).expect("blue"),
+            255,
+        ),
+        8 => (
+            u8::from_str_radix(&color[2..4], 16).expect("red"),
+            u8::from_str_radix(&color[4..6], 16).expect("green"),
+            u8::from_str_radix(&color[6..8], 16).expect("blue"),
+            u8::from_str_radix(&color[0..2], 16).expect("alpha"),
+        ),
+        _ => panic!("unsupported color literal: #{color}"),
+    };
+    cr.set_source_rgba(
+        f64::from(r) / 255.0,
+        f64::from(g) / 255.0,
+        f64::from(b) / 255.0,
+        f64::from(a) / 255.0,
+    );
+}

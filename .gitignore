@@ -1,0 +1,16 @@
+/target/
+
+# Rust build artifacts
+**/*.rs.bk
+
+# Editor and OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Local environment overrides
+.env
+.env.*
+!.env.example

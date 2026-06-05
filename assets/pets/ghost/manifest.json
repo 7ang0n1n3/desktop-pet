@@ -1,0 +1,11 @@
+{
+  "id": "ghost",
+  "name": "Ghost",
+  "sprite_size": [174, 174],
+  "scale": 4,
+  "states": {
+    "idle": ["idle.svg"],
+    "walk": ["walk.svg"],
+    "typing": ["typing.svg"]
+  }
+}

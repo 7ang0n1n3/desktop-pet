@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 174 174" width="174" height="174" shape-rendering="crispEdges">
+  <rect width="174" height="174" fill="none"/>
+  <rect x="88" y="4" width="76" height="34" rx="10" fill="#fefae0" stroke="#1d3557" stroke-width="2"/>
+  <text x="103" y="26" font-size="13" font-weight="700" fill="#1d3557">tap tap</text>
+  <path d="M124 0h8v8h12v24h8v28h-8v16h-20v-8h-8V48h8z" fill="#1b120b"/>
+  <path d="M128 4h4v8h8v24h8v20h-8v12h-12v-8h-8V48h8z" fill="#ff471c"/>
+  <path d="M132 28h4v20h4v12h-8v-8h-4V40h4z" fill="#ffd51f"/>
+</svg>
