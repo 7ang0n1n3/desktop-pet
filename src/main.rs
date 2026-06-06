@@ -32,7 +32,14 @@ const WALK_INTERVAL_OPTIONS: &[(&str, &str, Duration)] = &[
     ("15m", "15m", Duration::from_secs(15 * 60)),
     ("30m", "30m", Duration::from_secs(30 * 60)),
 ];
-const PET_OPTIONS: &[PetKind] = &[PetKind::Dino, PetKind::Ghost, PetKind::Octopus];
+const PET_OPTIONS: &[PetKind] = &[
+    PetKind::Dino,
+    PetKind::Ghost,
+    PetKind::Octopus,
+    PetKind::Virus,
+    PetKind::Dustball,
+    PetKind::Plumber,
+];
 const WALK_SPEED_OPTIONS: &[WalkSpeed] = &[WalkSpeed::Slow, WalkSpeed::Normal, WalkSpeed::Fast];
 
 #[derive(Debug, Deserialize)]
@@ -58,6 +65,9 @@ enum PetKind {
     Dino,
     Ghost,
     Octopus,
+    Virus,
+    Dustball,
+    Plumber,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -108,6 +118,9 @@ impl PetKind {
             Self::Dino => "dino",
             Self::Ghost => "ghost",
             Self::Octopus => "octopus",
+            Self::Virus => "virus",
+            Self::Dustball => "dustball",
+            Self::Plumber => "plumber",
         }
     }
 
@@ -116,6 +129,9 @@ impl PetKind {
             Self::Dino => "Dino",
             Self::Ghost => "Ghost",
             Self::Octopus => "Octopus",
+            Self::Virus => "Virus",
+            Self::Dustball => "Dustball",
+            Self::Plumber => "Plumber",
         }
     }
 
@@ -124,6 +140,9 @@ impl PetKind {
             "dino" => Some(Self::Dino),
             "ghost" => Some(Self::Ghost),
             "octopus" => Some(Self::Octopus),
+            "virus" => Some(Self::Virus),
+            "dustball" => Some(Self::Dustball),
+            "plumber" => Some(Self::Plumber),
             _ => None,
         }
     }
@@ -591,6 +610,24 @@ fn draw_pet(cr: &cairo::Context, width: i32, height: i32, state: &PetState) {
         cr.restore().expect("restore bubble-space transform");
         return;
     }
+    if state.pet_kind == PetKind::Virus {
+        draw_virus(cr, typing, walking, state.walk_phase, animation_phase);
+        cr.restore().expect("restore pet transform");
+        cr.restore().expect("restore bubble-space transform");
+        return;
+    }
+    if state.pet_kind == PetKind::Dustball {
+        draw_dustball(cr, typing, walking, state.walk_phase, animation_phase);
+        cr.restore().expect("restore pet transform");
+        cr.restore().expect("restore bubble-space transform");
+        return;
+    }
+    if state.pet_kind == PetKind::Plumber {
+        draw_plumber(cr, typing, walking, state.walk_phase, animation_phase);
+        cr.restore().expect("restore pet transform");
+        cr.restore().expect("restore bubble-space transform");
+        return;
+    }
 
     let (normal, happy_color, dark, light, belly, cheek) = match state.pet_kind {
         PetKind::Dino => (
@@ -598,6 +635,9 @@ fn draw_pet(cr: &cairo::Context, width: i32, height: i32, state: &PetState) {
         ),
         PetKind::Ghost => unreachable!("ghost is drawn by draw_ghost"),
         PetKind::Octopus => unreachable!("octopus is drawn by draw_octopus"),
+        PetKind::Virus => unreachable!("virus is drawn by draw_virus"),
+        PetKind::Dustball => unreachable!("dustball is drawn by draw_dustball"),
+        PetKind::Plumber => unreachable!("plumber is drawn by draw_plumber"),
     };
     let orange = if happy { happy_color } else { normal };
 
@@ -1013,6 +1053,465 @@ fn draw_octopus(
         &[[17 + eye_shift, 17, 3, 3], [27 + eye_shift, 17, 3, 3]],
         pupil,
     );
+}
+
+fn draw_virus(
+    cr: &cairo::Context,
+    typing: bool,
+    walking: bool,
+    walk_phase: u8,
+    animation_phase: bool,
+) {
+    let outline = "#102113";
+    let green = "#3bb35d";
+    let green_light = "#87e070";
+    let green_dark = "#1f7339";
+    let red = "#d82834";
+    let red_dark = "#8c1720";
+    let eye = "#fff8ee";
+    let pupil = "#16203f";
+    let step = walking && walk_phase % 4 < 2;
+
+    if step {
+        cells(
+            cr,
+            &[
+                [20, 4, 4, 6],
+                [21, 1, 2, 4],
+                [9, 13, 6, 3],
+                [5, 12, 5, 2],
+                [31, 13, 6, 3],
+                [36, 12, 5, 2],
+                [9, 29, 6, 3],
+                [5, 31, 5, 2],
+                [31, 29, 6, 3],
+                [36, 31, 5, 2],
+                [20, 34, 4, 6],
+                [21, 39, 2, 4],
+            ],
+            outline,
+        );
+        cells(
+            cr,
+            &[
+                [21, 5, 2, 5],
+                [21, 2, 1, 3],
+                [9, 14, 6, 1],
+                [6, 13, 4, 1],
+                [31, 14, 6, 1],
+                [36, 13, 4, 1],
+                [9, 30, 6, 1],
+                [6, 32, 4, 1],
+                [31, 30, 6, 1],
+                [36, 32, 4, 1],
+                [21, 34, 2, 5],
+                [22, 39, 1, 3],
+            ],
+            green_dark,
+        );
+    } else {
+        cells(
+            cr,
+            &[
+                [20, 4, 4, 6],
+                [21, 1, 2, 4],
+                [8, 12, 6, 3],
+                [4, 10, 5, 2],
+                [32, 12, 6, 3],
+                [37, 10, 5, 2],
+                [8, 30, 6, 3],
+                [4, 34, 5, 2],
+                [32, 30, 6, 3],
+                [37, 34, 5, 2],
+                [20, 34, 4, 6],
+                [21, 39, 2, 4],
+            ],
+            outline,
+        );
+        cells(
+            cr,
+            &[
+                [21, 5, 2, 5],
+                [22, 2, 1, 3],
+                [8, 13, 6, 1],
+                [5, 11, 4, 1],
+                [32, 13, 6, 1],
+                [37, 11, 4, 1],
+                [8, 31, 6, 1],
+                [5, 35, 4, 1],
+                [32, 31, 6, 1],
+                [37, 35, 4, 1],
+                [21, 34, 2, 5],
+                [21, 39, 1, 3],
+            ],
+            green_dark,
+        );
+    }
+
+    cells(
+        cr,
+        &[
+            [14, 10, 2, 3],
+            [16, 7, 4, 3],
+            [20, 5, 7, 2],
+            [27, 7, 4, 3],
+            [31, 10, 2, 3],
+            [11, 13, 2, 4],
+            [33, 13, 2, 4],
+            [9, 17, 2, 10],
+            [35, 17, 2, 10],
+            [11, 27, 2, 4],
+            [33, 27, 2, 4],
+            [14, 31, 2, 3],
+            [16, 34, 4, 3],
+            [20, 37, 7, 2],
+            [27, 34, 4, 3],
+            [31, 31, 2, 3],
+            [13, 13, 20, 18],
+            [16, 10, 15, 24],
+        ],
+        outline,
+    );
+    cells(
+        cr,
+        &[
+            [16, 10, 4, 3],
+            [20, 8, 7, 2],
+            [27, 10, 4, 3],
+            [13, 13, 20, 4],
+            [11, 17, 24, 10],
+            [13, 27, 20, 4],
+            [16, 31, 15, 3],
+            [20, 34, 7, 2],
+        ],
+        green,
+    );
+    cells(
+        cr,
+        &[
+            [17, 11, 5, 3],
+            [14, 15, 5, 6],
+            [12, 22, 4, 4],
+            [19, 29, 6, 2],
+        ],
+        green_light,
+    );
+    cells(
+        cr,
+        &[[30, 14, 2, 13], [26, 30, 5, 2], [19, 34, 8, 1]],
+        green_dark,
+    );
+
+    cells(
+        cr,
+        &[
+            [19, 13, 4, 4],
+            [28, 17, 4, 4],
+            [15, 24, 5, 5],
+            [24, 27, 4, 4],
+        ],
+        red_dark,
+    );
+    cells(
+        cr,
+        &[
+            [20, 14, 2, 2],
+            [29, 18, 2, 2],
+            [16, 25, 3, 3],
+            [25, 28, 2, 2],
+        ],
+        red,
+    );
+
+    let eye_shift = if typing && animation_phase {
+        2
+    } else if typing {
+        -2
+    } else {
+        0
+    };
+    cells(cr, &[[18, 19, 6, 6], [26, 19, 6, 6]], eye);
+    cells(
+        cr,
+        &[[20 + eye_shift, 21, 2, 2], [28 + eye_shift, 21, 2, 2]],
+        pupil,
+    );
+}
+
+fn draw_dustball(
+    cr: &cairo::Context,
+    typing: bool,
+    walking: bool,
+    walk_phase: u8,
+    animation_phase: bool,
+) {
+    let black = "#050507";
+    let eye = "#fff8ee";
+    let step = walking && walk_phase % 4 < 2;
+
+    cells(
+        cr,
+        &[
+            [20, 0, 3, 8],
+            [14, 3, 3, 7],
+            [28, 3, 3, 7],
+            [8, 7, 6, 3],
+            [32, 8, 7, 3],
+            [5, 12, 9, 3],
+            [35, 13, 7, 3],
+            [2, 18, 9, 3],
+            [36, 18, 9, 3],
+            [5, 25, 7, 3],
+            [34, 25, 8, 3],
+            [8, 30, 5, 6],
+            [31, 30, 5, 6],
+            [18, 34, 3, 7],
+            [25, 34, 3, 6],
+        ],
+        black,
+    );
+    cells(
+        cr,
+        &[
+            [13, 7, 18, 3],
+            [10, 10, 25, 4],
+            [8, 14, 30, 5],
+            [7, 19, 32, 9],
+            [10, 28, 25, 5],
+            [14, 33, 17, 4],
+        ],
+        black,
+    );
+    cells(
+        cr,
+        &[
+            [12, 5, 4, 3],
+            [25, 5, 5, 3],
+            [5, 10, 6, 2],
+            [35, 11, 5, 2],
+            [3, 15, 5, 2],
+            [39, 16, 5, 2],
+            [3, 22, 5, 2],
+            [38, 23, 5, 2],
+            [10, 34, 5, 3],
+            [29, 34, 5, 3],
+        ],
+        black,
+    );
+
+    if step {
+        cells(
+            cr,
+            &[
+                [8, 34, 5, 6],
+                [4, 38, 7, 3],
+                [15, 35, 4, 6],
+                [23, 36, 4, 6],
+                [30, 35, 4, 6],
+                [34, 38, 7, 3],
+            ],
+            black,
+        );
+    } else {
+        cells(
+            cr,
+            &[
+                [9, 35, 4, 6],
+                [5, 40, 7, 3],
+                [16, 36, 4, 5],
+                [22, 35, 4, 6],
+                [29, 36, 4, 5],
+                [33, 40, 7, 3],
+            ],
+            black,
+        );
+    }
+
+    let eye_shift = if typing && animation_phase {
+        2
+    } else if typing {
+        -2
+    } else {
+        0
+    };
+    cells(
+        cr,
+        &[[15 + eye_shift, 17, 5, 5], [27 + eye_shift, 17, 5, 5]],
+        eye,
+    );
+}
+
+fn draw_plumber(
+    cr: &cairo::Context,
+    typing: bool,
+    walking: bool,
+    walk_phase: u8,
+    animation_phase: bool,
+) {
+    let red = "#d52221";
+    let red_dark = "#8e1717";
+    let skin = "#f1bd82";
+    let skin_shadow = "#c9824c";
+    let hair = "#5a2616";
+    let blue = "#2446d8";
+    let blue_dark = "#172d99";
+    let yellow = "#ffe235";
+    let shoe_dark = "#3d1a14";
+    let black = "#101010";
+    let step = walking && walk_phase % 4 < 2;
+
+    cells(
+        cr,
+        &[
+            [14, 2, 15, 2],
+            [11, 4, 24, 5],
+            [9, 8, 29, 3],
+            [28, 11, 7, 2],
+        ],
+        red_dark,
+    );
+    cells(
+        cr,
+        &[
+            [15, 1, 14, 2],
+            [12, 3, 23, 5],
+            [10, 7, 28, 3],
+            [29, 10, 6, 2],
+        ],
+        red,
+    );
+
+    cells(
+        cr,
+        &[
+            [10, 11, 10, 4],
+            [9, 15, 5, 7],
+            [13, 19, 6, 3],
+            [19, 12, 5, 3],
+        ],
+        hair,
+    );
+    cells(
+        cr,
+        &[
+            [20, 11, 11, 5],
+            [18, 15, 16, 7],
+            [22, 22, 11, 3],
+            [33, 16, 5, 4],
+            [37, 18, 3, 3],
+        ],
+        skin,
+    );
+    cells(
+        cr,
+        &[[18, 19, 5, 3], [33, 20, 5, 2], [25, 23, 8, 2]],
+        skin_shadow,
+    );
+
+    cells(cr, &[[28, 12, 3, 6], [31, 16, 3, 2]], black);
+    let eye_y = if typing && animation_phase { 16 } else { 15 };
+    cells(cr, &[[28, eye_y, 2, 2]], black);
+    cells(cr, &[[27, 20, 12, 3], [33, 18, 4, 2]], black);
+
+    cells(
+        cr,
+        &[
+            [13, 25, 8, 4],
+            [31, 25, 8, 4],
+            [10, 29, 8, 8],
+            [34, 29, 8, 8],
+        ],
+        red_dark,
+    );
+    if step {
+        cells(
+            cr,
+            &[
+                [14, 24, 8, 4],
+                [9, 29, 8, 8],
+                [31, 24, 8, 4],
+                [35, 29, 8, 8],
+            ],
+            red,
+        );
+        cells(cr, &[[9, 36, 8, 3], [35, 36, 8, 3]], skin);
+        cells(
+            cr,
+            &[
+                [19, 24, 14, 11],
+                [16, 31, 20, 5],
+                [17, 36, 7, 4],
+                [30, 35, 7, 5],
+            ],
+            blue_dark,
+        );
+        cells(
+            cr,
+            &[
+                [20, 23, 13, 11],
+                [16, 30, 20, 5],
+                [17, 35, 7, 4],
+                [30, 34, 7, 5],
+            ],
+            blue,
+        );
+        cells(
+            cr,
+            &[
+                [12, 39, 12, 3],
+                [8, 41, 16, 2],
+                [30, 39, 10, 3],
+                [30, 41, 14, 2],
+            ],
+            shoe_dark,
+        );
+    } else {
+        cells(
+            cr,
+            &[
+                [13, 24, 8, 4],
+                [8, 29, 8, 8],
+                [30, 24, 8, 4],
+                [35, 29, 8, 8],
+            ],
+            red,
+        );
+        cells(cr, &[[8, 36, 8, 3], [35, 36, 8, 3]], skin);
+        cells(
+            cr,
+            &[
+                [19, 24, 14, 11],
+                [16, 31, 20, 5],
+                [16, 35, 7, 5],
+                [29, 36, 7, 4],
+            ],
+            blue_dark,
+        );
+        cells(
+            cr,
+            &[
+                [20, 23, 13, 11],
+                [16, 30, 20, 5],
+                [16, 34, 7, 5],
+                [29, 35, 7, 4],
+            ],
+            blue,
+        );
+        cells(
+            cr,
+            &[
+                [11, 39, 11, 3],
+                [7, 41, 15, 2],
+                [29, 39, 12, 3],
+                [29, 41, 16, 2],
+            ],
+            shoe_dark,
+        );
+    }
+
+    cells(cr, &[[23, 30, 4, 3], [32, 30, 4, 3]], yellow);
+    cells(cr, &[[17, 28, 3, 9], [33, 28, 3, 9]], blue_dark);
+    cells(cr, &[[18, 28, 2, 8], [33, 28, 2, 8]], blue);
 }
 
 fn load_manifest(path: impl AsRef<Path>) -> PetManifest {

@@ -14,5 +14,8 @@
 - Added Dino pet.
 - Added Ghost pet with red idle state, blue moving state, and wavy eyes.
 - Added Octopus pet with four moving legs and typing eye movement.
+- Added Virus pet with green cell body, red dots, and animated legs.
+- Added Dustball pet with jagged black body, white eyes, and animated legs.
+- Added Plumber pet with retro cap, overalls, moustache, and walking frames.
 - Fixed bundled default pet manifest loading so startup does not depend on the
   current working directory.
