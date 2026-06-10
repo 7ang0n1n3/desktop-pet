@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-06-10
 
 - Added multi-monitor wandering across connected Wayland outputs.
 - Changed wandering to pick random destinations across the full monitor layout

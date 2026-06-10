@@ -118,3 +118,9 @@ cargo check --locked
 ```
 
 The GitHub Actions workflow runs the same checks on pushes and pull requests.
+
+## Release History
+
+Current release: 0.2.0.
+
+See `CHANGELOG.md` for release notes.
