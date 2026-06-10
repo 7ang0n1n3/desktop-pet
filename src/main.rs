@@ -50,6 +50,20 @@ struct PetManifest {
     scale: u32,
 }
 
+#[derive(Clone)]
+struct MonitorInfo {
+    monitor: gdk::Monitor,
+    bounds: MonitorBounds,
+}
+
+#[derive(Clone, Copy)]
+struct MonitorBounds {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
 enum PetCommand {
     SetPetKind(PetKind),
     SetVisible(bool),
@@ -204,10 +218,11 @@ struct PetState {
     active_walk_duration: Duration,
     screen_width: i32,
     screen_height: i32,
-    walk_start_bottom: i32,
-    walk_start_right: i32,
-    walk_target_bottom: i32,
-    walk_target_right: i32,
+    walk_start_x: f64,
+    walk_start_y: f64,
+    walk_target_x: f64,
+    walk_target_y: f64,
+    active_monitor_index: usize,
     wandering_enabled: bool,
     walk_interval: Duration,
     walk_speed: WalkSpeed,
@@ -238,10 +253,11 @@ impl PetState {
             active_walk_duration: settings.walk_speed.duration(),
             screen_width: PET_SIZE,
             screen_height: PET_WINDOW_HEIGHT,
-            walk_start_bottom: settings.bottom_margin,
-            walk_start_right: settings.right_margin,
-            walk_target_bottom: settings.bottom_margin,
-            walk_target_right: settings.right_margin,
+            walk_start_x: 0.0,
+            walk_start_y: 0.0,
+            walk_target_x: 0.0,
+            walk_target_y: 0.0,
+            active_monitor_index: 0,
             wandering_enabled: settings.wandering_enabled,
             walk_interval: settings.walk_interval,
             walk_speed: settings.walk_speed,
@@ -273,26 +289,41 @@ impl PetState {
         self.happy_until = Some(now + Duration::from_millis(1200));
     }
 
-    fn start_walk(&mut self) {
+    fn start_walk(&mut self, monitor_bounds: &[MonitorBounds]) -> Option<usize> {
+        if monitor_bounds.is_empty() {
+            return None;
+        }
+
         let mut rng = rand::rng();
-        self.walk_start_bottom = self.bottom_margin;
-        self.walk_start_right = self.right_margin;
-        let angle = rng.random_range(0.0..std::f64::consts::TAU);
-        let distance = rng.random_range(120.0..=420.0);
-        let (max_right, max_bottom) = self.max_margins();
-        self.walk_target_bottom =
-            (self.bottom_margin + (angle.sin() * distance).round() as i32).clamp(0, max_bottom);
-        self.walk_target_right =
-            (self.right_margin + (angle.cos() * distance).round() as i32).clamp(0, max_right);
+        let current_monitor_index = self
+            .active_monitor_index
+            .min(monitor_bounds.len().saturating_sub(1));
+        let target_monitor_index = random_monitor_index(monitor_bounds, &mut rng);
+        let current_bounds = monitor_bounds[current_monitor_index];
+        let target_bounds = monitor_bounds[target_monitor_index];
+        let (start_x, start_y) = self.global_position(current_bounds);
+        self.walk_start_x = start_x;
+        self.walk_start_y = start_y;
+        self.walk_target_x = rng.random_range(
+            f64::from(target_bounds.x)..=f64::from(target_bounds.x + target_bounds.max_pet_x()),
+        );
+        self.walk_target_y = rng.random_range(
+            f64::from(target_bounds.y)..=f64::from(target_bounds.y + target_bounds.max_pet_y()),
+        );
+        let walk_distance =
+            (self.walk_target_x - self.walk_start_x).hypot(self.walk_target_y - self.walk_start_y);
+        let duration_scale = (walk_distance / 420.0).clamp(1.0, 4.0);
         self.walking = true;
         self.walk_phase = 0;
         let now = Instant::now();
-        self.active_walk_duration = self.walk_speed.duration();
+        self.active_walk_duration = self.walk_speed.duration().mul_f64(duration_scale);
         self.walk_until = Some(now + self.active_walk_duration);
+        None
     }
 
-    fn tick(&mut self) {
+    fn tick(&mut self, monitor_bounds: &[MonitorBounds]) -> Option<usize> {
         let now = Instant::now();
+        let mut changed_monitor = None;
         self.happy_until = self.happy_until.filter(|until| *until > now);
         self.bounce_until = self.bounce_until.filter(|until| *until > now);
         self.typing_until = self.typing_until.filter(|until| *until > now);
@@ -302,13 +333,16 @@ impl PetState {
         self.update_idle_fade(now);
 
         if self.wandering_enabled && !self.walking && now >= self.next_walk {
-            self.start_walk();
+            changed_monitor = self.start_walk(monitor_bounds);
         }
 
         if let Some(walk_until) = self.walk_until {
             if now >= walk_until {
-                self.bottom_margin = self.walk_target_bottom;
-                self.right_margin = self.walk_target_right;
+                changed_monitor = self.set_global_position(
+                    monitor_bounds,
+                    self.walk_target_x,
+                    self.walk_target_y,
+                );
                 self.walking = false;
                 self.walk_until = None;
                 self.walk_phase = 0;
@@ -318,13 +352,14 @@ impl PetState {
                 let duration = walk_until.duration_since(now).as_millis() as f64;
                 let total = self.active_walk_duration.as_millis() as f64;
                 let progress = 1.0 - (duration / total).clamp(0.0, 1.0);
-                self.bottom_margin =
-                    lerp_i32(self.walk_start_bottom, self.walk_target_bottom, progress);
-                self.right_margin =
-                    lerp_i32(self.walk_start_right, self.walk_target_right, progress);
+                let x = lerp_f64(self.walk_start_x, self.walk_target_x, progress);
+                let y = lerp_f64(self.walk_start_y, self.walk_target_y, progress);
+                changed_monitor = self.set_global_position(monitor_bounds, x, y);
                 self.walk_phase = ((progress * 8.0) as u8) % 4;
             }
         }
+
+        changed_monitor
     }
 
     fn bounce_offset(&self) -> i32 {
@@ -341,6 +376,11 @@ impl PetState {
         self.screen_width = screen_width.max(PET_SIZE);
         self.screen_height = screen_height.max(PET_WINDOW_HEIGHT);
         self.keep_on_screen();
+    }
+
+    fn set_active_monitor(&mut self, index: usize, bounds: MonitorBounds) {
+        self.active_monitor_index = index;
+        self.set_screen_bounds(bounds.width, bounds.height);
     }
 
     fn update_facing(&mut self) {
@@ -383,8 +423,6 @@ impl PetState {
         let (max_right, max_bottom) = self.max_margins();
         self.right_margin = self.right_margin.clamp(0, max_right);
         self.bottom_margin = self.bottom_margin.clamp(0, max_bottom);
-        self.walk_target_right = self.walk_target_right.clamp(0, max_right);
-        self.walk_target_bottom = self.walk_target_bottom.clamp(0, max_bottom);
     }
 
     fn max_margins(&self) -> (i32, i32) {
@@ -406,6 +444,58 @@ impl PetState {
         } else if self.pet_opacity > target {
             self.pet_opacity = (self.pet_opacity - FADE_STEP).max(target);
         }
+    }
+
+    fn global_position(&self, bounds: MonitorBounds) -> (f64, f64) {
+        let x = bounds.x + self.screen_width - PET_SIZE - self.right_margin;
+        let y = bounds.y + self.screen_height - PET_WINDOW_HEIGHT - self.bottom_margin;
+        (f64::from(x), f64::from(y))
+    }
+
+    fn set_global_position(&mut self, monitors: &[MonitorBounds], x: f64, y: f64) -> Option<usize> {
+        let monitor_index = monitor_index_for_pet(monitors, x, y)?;
+        let changed_monitor = monitor_index != self.active_monitor_index;
+        let bounds = monitors[monitor_index];
+        self.active_monitor_index = monitor_index;
+        self.set_screen_bounds(bounds.width, bounds.height);
+
+        let local_x = (x.round() as i32 - bounds.x).clamp(0, bounds.max_pet_x());
+        let local_y = (y.round() as i32 - bounds.y).clamp(0, bounds.max_pet_y());
+        self.right_margin = bounds.max_pet_x() - local_x;
+        self.bottom_margin = bounds.max_pet_y() - local_y;
+
+        changed_monitor.then_some(monitor_index)
+    }
+}
+
+impl MonitorBounds {
+    fn max_pet_x(self) -> i32 {
+        (self.width - PET_SIZE).max(0)
+    }
+
+    fn max_pet_y(self) -> i32 {
+        (self.height - PET_WINDOW_HEIGHT).max(0)
+    }
+
+    fn pet_area(self) -> i64 {
+        i64::from(self.max_pet_x().max(1)) * i64::from(self.max_pet_y().max(1))
+    }
+
+    fn contains_pet_center(self, x: f64, y: f64) -> bool {
+        let center_x = x + f64::from(PET_SIZE) / 2.0;
+        let center_y = y + f64::from(PET_WINDOW_HEIGHT) / 2.0;
+        center_x >= f64::from(self.x)
+            && center_x < f64::from(self.x + self.width)
+            && center_y >= f64::from(self.y)
+            && center_y < f64::from(self.y + self.height)
+    }
+
+    fn distance_to_pet_center(self, x: f64, y: f64) -> f64 {
+        let center_x = x + f64::from(PET_SIZE) / 2.0;
+        let center_y = y + f64::from(PET_WINDOW_HEIGHT) / 2.0;
+        let nearest_x = center_x.clamp(f64::from(self.x), f64::from(self.x + self.width));
+        let nearest_y = center_y.clamp(f64::from(self.y), f64::from(self.y + self.height));
+        (center_x - nearest_x).hypot(center_y - nearest_y)
     }
 }
 
@@ -436,7 +526,19 @@ fn build_ui(app: &gtk::Application) {
     let typing_events = start_typing_listener();
     let (command_tx, command_rx) = mpsc::channel();
     let tray_handle = start_status_notifier(command_tx, &settings);
-    let pet_window = build_pet_window(app, Rc::clone(&state));
+    let monitors = available_monitors();
+    if let Some(active_monitor_index) = selected_monitor_index(&monitors) {
+        let active_monitor = &monitors[active_monitor_index];
+        state
+            .borrow_mut()
+            .set_active_monitor(active_monitor_index, active_monitor.bounds);
+    }
+    let pet_window = build_pet_window(
+        app,
+        Rc::clone(&state),
+        active_monitor(&monitors, state.borrow().active_monitor_index)
+            .map(|monitor| &monitor.monitor),
+    );
 
     pet_window.present();
 
@@ -468,9 +570,22 @@ fn build_ui(app: &gtk::Application) {
                 }
             }
         }
-        state.tick();
-        if let Some((screen_width, screen_height)) = monitor_size(&pet_window) {
-            state.set_screen_bounds(screen_width, screen_height);
+        let monitors = available_monitors();
+        if state.active_monitor_index >= monitors.len()
+            && let Some(active_monitor_index) = selected_monitor_index(&monitors)
+        {
+            let active_monitor = &monitors[active_monitor_index];
+            state.set_active_monitor(active_monitor_index, active_monitor.bounds);
+            pet_window.set_monitor(Some(&active_monitor.monitor));
+        }
+        let monitor_bounds: Vec<_> = monitors.iter().map(|monitor| monitor.bounds).collect();
+        if let Some(active_monitor) = active_monitor(&monitors, state.active_monitor_index) {
+            state.set_screen_bounds(active_monitor.bounds.width, active_monitor.bounds.height);
+        }
+        if let Some(active_monitor_index) = state.tick(&monitor_bounds)
+            && let Some(active_monitor) = monitors.get(active_monitor_index)
+        {
+            pet_window.set_monitor(Some(&active_monitor.monitor));
         }
         state.update_facing();
         let (_, max_bottom) = state.max_margins();
@@ -494,6 +609,7 @@ fn build_ui(app: &gtk::Application) {
 fn build_pet_window(
     app: &gtk::Application,
     state: Rc<RefCell<PetState>>,
+    monitor: Option<&gdk::Monitor>,
 ) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::builder()
         .application(app)
@@ -508,6 +624,7 @@ fn build_pet_window(
     window.init_layer_shell();
     window.set_namespace(Some("rust-pet"));
     window.set_layer(Layer::Overlay);
+    window.set_monitor(monitor);
     window.set_keyboard_mode(KeyboardMode::None);
     window.set_anchor(Edge::Bottom, true);
     window.set_anchor(Edge::Right, true);
@@ -1705,11 +1822,86 @@ impl ksni::Tray for PetTray {
     }
 }
 
-fn monitor_size(window: &gtk::ApplicationWindow) -> Option<(i32, i32)> {
-    let surface = window.surface()?;
-    let display = gdk::Display::default()?;
-    let geometry = display.monitor_at_surface(&surface)?.geometry();
-    Some((geometry.width(), geometry.height()))
+fn available_monitors() -> Vec<MonitorInfo> {
+    let Some(display) = gdk::Display::default() else {
+        return Vec::new();
+    };
+    let monitors = display.monitors();
+    let mut available = Vec::new();
+
+    for index in 0..monitors.n_items() {
+        let Some(monitor) = monitors
+            .item(index)
+            .and_then(|item| item.downcast::<gdk::Monitor>().ok())
+        else {
+            continue;
+        };
+        if !monitor.is_valid() {
+            continue;
+        }
+        available.push(MonitorInfo {
+            bounds: monitor_bounds(&monitor),
+            monitor,
+        });
+    }
+
+    available
+}
+
+fn selected_monitor_index(monitors: &[MonitorInfo]) -> Option<usize> {
+    monitors
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, monitor)| monitor.bounds.width * monitor.bounds.height)
+        .map(|(index, _)| index)
+}
+
+fn active_monitor(monitors: &[MonitorInfo], index: usize) -> Option<&MonitorInfo> {
+    monitors.get(index)
+}
+
+fn monitor_index_for_pet(monitors: &[MonitorBounds], x: f64, y: f64) -> Option<usize> {
+    monitors
+        .iter()
+        .position(|monitor| monitor.contains_pet_center(x, y))
+        .or_else(|| {
+            monitors
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    a.distance_to_pet_center(x, y)
+                        .total_cmp(&b.distance_to_pet_center(x, y))
+                })
+                .map(|(index, _)| index)
+        })
+}
+
+fn random_monitor_index(monitors: &[MonitorBounds], rng: &mut impl Rng) -> usize {
+    let total_area: i64 = monitors.iter().map(|monitor| monitor.pet_area()).sum();
+    if total_area <= 0 {
+        return 0;
+    }
+
+    let mut target_area = rng.random_range(0..total_area);
+    for (index, monitor) in monitors.iter().enumerate() {
+        let area = monitor.pet_area();
+        if target_area < area {
+            return index;
+        }
+        target_area -= area;
+    }
+
+    monitors.len().saturating_sub(1)
+}
+
+fn monitor_bounds(monitor: &gdk::Monitor) -> MonitorBounds {
+    let geometry = monitor.geometry();
+    MonitorBounds {
+        x: geometry.x(),
+        y: geometry.y(),
+        width: geometry.width(),
+        height: geometry.height(),
+    }
 }
 
 fn start_typing_listener() -> Receiver<()> {
@@ -2022,8 +2214,8 @@ fn pet_tray_icon() -> ksni::Icon {
     }
 }
 
-fn lerp_i32(from: i32, to: i32, progress: f64) -> i32 {
-    (from as f64 + (to - from) as f64 * progress) as i32
+fn lerp_f64(from: f64, to: f64, progress: f64) -> f64 {
+    from + (to - from) * progress
 }
 
 fn cells(cr: &cairo::Context, rects: &[[i32; 4]], color: &str) {

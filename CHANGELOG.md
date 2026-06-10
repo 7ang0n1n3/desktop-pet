@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Added multi-monitor wandering across connected Wayland outputs.
+- Changed wandering to pick random destinations across the full monitor layout
+  instead of alternating between screens.
+
 ## 0.1.0 - 2026-06-06
 
 - Added transparent Wayland layer-shell desktop pet window.

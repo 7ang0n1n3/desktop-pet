@@ -13,6 +13,7 @@ StatusNotifier tray item named `Rust Pet` for controls.
 - Show/hide toggle, wander toggle, jump action, and quit action.
 - Walk interval selector: 5s, 10s, 30s, 1m, 5m, 10m, 15m, 30m.
 - Walk speed selector: Slow, Normal, Fast.
+- Multi-monitor roaming across connected Wayland outputs.
 - Drag the pet with the left mouse button.
 - Click the pet to jump.
 - Built-in keyboard activity detection with Linux evdev.
@@ -90,6 +91,11 @@ Persisted settings:
 - walk interval
 - walk speed
 - current screen position margins
+
+On multi-monitor Wayland setups, wandering uses monitor geometry to choose
+random destinations across all connected outputs. The pet moves through a
+virtual desktop coordinate space and remaps its layer-shell surface when it
+crosses from one output to another.
 
 ## Assets
 
