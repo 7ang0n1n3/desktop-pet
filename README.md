@@ -9,7 +9,7 @@ StatusNotifier tray item named `Rust Pet` for controls.
 
 - Transparent Wayland layer-shell pet window.
 - StatusNotifier/system-tray menu for controls.
-- Pet selector: Dino, Ghost, Octopus, Virus, Dustball, Plumber.
+- Pet selector: Dino, Ghost, Octopus, Virus, Dustball, Plumber, Blackhole.
 - Show/hide toggle, wander toggle, jump action, and quit action.
 - Walk interval selector: 5s, 10s, 30s, 1m, 5m, 10m, 15m, 30m.
 - Walk speed selector: Slow, Normal, Fast.
@@ -29,6 +29,7 @@ StatusNotifier tray item named `Rust Pet` for controls.
 - Virus: green single-cell pet with red body dots and animated legs while moving.
 - Dustball: black jagged pixel pet with white eyes and animated legs while moving.
 - Plumber: retro red-capped pixel pet with blue overalls and animated walking frames.
+- Blackhole: animated event horizon with a flattened accretion disk and lensing arcs.
 
 ## Requirements
 
@@ -121,6 +122,6 @@ The GitHub Actions workflow runs the same checks on pushes and pull requests.
 
 ## Release History
 
-Current release: 0.2.0.
+Current release: 0.3.0.
 
 See `CHANGELOG.md` for release notes.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 - 2026-06-11
+
+- Added Blackhole pet with an animated event horizon, flattened accretion disk,
+  lensing arcs, and fake screen-distortion effects.
+
 ## 0.2.0 - 2026-06-10
 
 - Added multi-monitor wandering across connected Wayland outputs.

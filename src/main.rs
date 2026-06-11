@@ -39,6 +39,7 @@ const PET_OPTIONS: &[PetKind] = &[
     PetKind::Virus,
     PetKind::Dustball,
     PetKind::Plumber,
+    PetKind::Blackhole,
 ];
 const WALK_SPEED_OPTIONS: &[WalkSpeed] = &[WalkSpeed::Slow, WalkSpeed::Normal, WalkSpeed::Fast];
 
@@ -82,6 +83,7 @@ enum PetKind {
     Virus,
     Dustball,
     Plumber,
+    Blackhole,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,6 +137,7 @@ impl PetKind {
             Self::Virus => "virus",
             Self::Dustball => "dustball",
             Self::Plumber => "plumber",
+            Self::Blackhole => "blackhole",
         }
     }
 
@@ -146,6 +149,7 @@ impl PetKind {
             Self::Virus => "Virus",
             Self::Dustball => "Dustball",
             Self::Plumber => "Plumber",
+            Self::Blackhole => "Blackhole",
         }
     }
 
@@ -157,6 +161,7 @@ impl PetKind {
             "virus" => Some(Self::Virus),
             "dustball" => Some(Self::Dustball),
             "plumber" => Some(Self::Plumber),
+            "blackhole" => Some(Self::Blackhole),
             _ => None,
         }
     }
@@ -745,6 +750,12 @@ fn draw_pet(cr: &cairo::Context, width: i32, height: i32, state: &PetState) {
         cr.restore().expect("restore bubble-space transform");
         return;
     }
+    if state.pet_kind == PetKind::Blackhole {
+        draw_blackhole(cr, typing, walking, state.walk_phase);
+        cr.restore().expect("restore pet transform");
+        cr.restore().expect("restore bubble-space transform");
+        return;
+    }
 
     let (normal, happy_color, dark, light, belly, cheek) = match state.pet_kind {
         PetKind::Dino => (
@@ -755,6 +766,7 @@ fn draw_pet(cr: &cairo::Context, width: i32, height: i32, state: &PetState) {
         PetKind::Virus => unreachable!("virus is drawn by draw_virus"),
         PetKind::Dustball => unreachable!("dustball is drawn by draw_dustball"),
         PetKind::Plumber => unreachable!("plumber is drawn by draw_plumber"),
+        PetKind::Blackhole => unreachable!("blackhole is drawn by draw_blackhole"),
     };
     let orange = if happy { happy_color } else { normal };
 
@@ -1629,6 +1641,183 @@ fn draw_plumber(
     cells(cr, &[[23, 30, 4, 3], [32, 30, 4, 3]], yellow);
     cells(cr, &[[17, 28, 3, 9], [33, 28, 3, 9]], blue_dark);
     cells(cr, &[[18, 28, 2, 8], [33, 28, 2, 8]], blue);
+}
+
+fn draw_blackhole(cr: &cairo::Context, typing: bool, walking: bool, walk_phase: u8) {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0.0, |duration| duration.as_secs_f64());
+    let motion = if walking {
+        f64::from(walk_phase) * 0.55
+    } else {
+        0.0
+    };
+    let phase = now * 3.2 + motion;
+    let center_x = 87.0;
+    let center_y = 80.0;
+
+    for index in 0..5 {
+        let radius = 74.0 - f64::from(index) * 7.0;
+        let wobble = phase + f64::from(index) * 0.9;
+        let line_width = 2.8 + f64::from(index) * 0.45;
+        let alpha = 0.08 + f64::from(index) * 0.02;
+
+        cr.save().expect("save blackhole ring transform");
+        cr.translate(center_x + wobble.sin() * 3.5, center_y + wobble.cos() * 2.0);
+        cr.rotate(wobble * 0.08);
+        cr.scale(1.18 + f64::from(index) * 0.04, 0.92);
+        cr.arc(
+            0.0,
+            0.0,
+            radius,
+            1.08 * std::f64::consts::PI,
+            1.92 * std::f64::consts::PI,
+        );
+        if index % 2 == 0 {
+            cr.set_source_rgba(1.0, 0.86, 0.68, alpha);
+        } else {
+            cr.set_source_rgba(0.65, 0.75, 0.88, alpha);
+        }
+        cr.set_line_width(line_width);
+        cr.stroke().expect("draw upper lens arc");
+        cr.restore().expect("restore blackhole ring transform");
+    }
+
+    for index in 0..4 {
+        let radius = 54.0 + f64::from(index) * 6.5;
+        let wobble = phase * 0.75 + f64::from(index);
+
+        cr.save().expect("save lower lens transform");
+        cr.translate(
+            center_x + wobble.cos() * 2.5,
+            center_y + 3.0 + wobble.sin() * 2.0,
+        );
+        cr.rotate(-0.08 + wobble.sin() * 0.04);
+        cr.scale(1.1, 0.72);
+        cr.arc(
+            0.0,
+            0.0,
+            radius,
+            0.12 * std::f64::consts::PI,
+            0.88 * std::f64::consts::PI,
+        );
+        cr.set_source_rgba(1.0, 0.78, 0.5, 0.09 + f64::from(index) * 0.025);
+        cr.set_line_width(3.0);
+        cr.stroke().expect("draw lower lens arc");
+        cr.restore().expect("restore blackhole ring transform");
+    }
+
+    cr.save().expect("save back disk transform");
+    cr.translate(center_x, center_y + 4.0);
+    cr.rotate(phase.sin() * 0.025);
+    cr.scale(2.28, 0.23);
+    cr.arc(0.0, 0.0, 41.0, 0.0, std::f64::consts::TAU);
+    cr.set_source_rgba(0.98, 0.26, 0.09, 0.5);
+    cr.set_line_width(18.0);
+    cr.stroke().expect("draw red accretion glow");
+    cr.arc(0.0, 0.0, 39.0, 0.0, std::f64::consts::TAU);
+    cr.set_source_rgba(1.0, 0.64, 0.18, 0.78);
+    cr.set_line_width(11.0);
+    cr.stroke().expect("draw orange accretion disk");
+    cr.arc(0.0, 0.0, 37.0, 0.0, std::f64::consts::TAU);
+    cr.set_source_rgba(1.0, 0.95, 0.72, 0.82);
+    cr.set_line_width(5.0);
+    cr.stroke().expect("draw white-hot accretion disk");
+    cr.restore().expect("restore back disk transform");
+
+    for index in 0..11 {
+        let streak_phase = phase * 0.9 + f64::from(index) * 1.3;
+        let width = 42.0 + f64::from(index % 4) * 12.0;
+        let x = center_x + streak_phase.sin() * 40.0;
+        let y = center_y + 7.0 + f64::from(index % 3) * 3.0 + streak_phase.cos() * 2.0;
+
+        cr.save().expect("save lens streak transform");
+        cr.translate(x, y);
+        cr.rotate(streak_phase.sin() * 0.05);
+        rounded_rect(cr, -width / 2.0, -2.0, width, 4.0, 2.0);
+        cr.set_source_rgba(1.0, 0.72, 0.38, 0.18);
+        cr.fill().expect("draw accretion streak");
+        cr.restore().expect("restore lens streak transform");
+    }
+
+    for index in 0..18 {
+        let angle = phase * 0.45 + f64::from(index) * std::f64::consts::TAU / 18.0;
+        let radius = 68.0 + (phase + f64::from(index)).sin() * 16.0;
+        let x = center_x + angle.cos() * radius;
+        let y = center_y + angle.sin() * radius * 0.78;
+        cr.arc(x, y, 1.3, 0.0, std::f64::consts::TAU);
+        cr.set_source_rgba(0.82, 0.94, 1.0, 0.3);
+        cr.fill().expect("draw lens sparkle");
+    }
+
+    cr.save().expect("save accretion disk transform");
+    cr.translate(center_x, center_y);
+    cr.rotate(phase.sin() * 0.03);
+    cr.scale(1.35, 0.34);
+    cr.arc(
+        0.0,
+        0.0,
+        35.0,
+        1.05 * std::f64::consts::PI,
+        1.95 * std::f64::consts::PI,
+    );
+    cr.set_source_rgba(1.0, 0.88, 0.58, 0.85);
+    cr.set_line_width(8.0);
+    cr.stroke().expect("draw lensed rear disk");
+    cr.restore().expect("restore accretion disk transform");
+
+    let core_radius = if typing {
+        30.0 + phase.sin() * 2.0
+    } else {
+        33.0
+    };
+    cr.arc(
+        center_x,
+        center_y,
+        core_radius + 5.0,
+        0.0,
+        std::f64::consts::TAU,
+    );
+    cr.set_source_rgba(0.01, 0.01, 0.025, 0.92);
+    cr.fill().expect("draw event horizon glow");
+    cr.arc(center_x, center_y, core_radius, 0.0, std::f64::consts::TAU);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+    cr.fill().expect("draw event horizon");
+
+    cr.save().expect("save front disk transform");
+    cr.translate(center_x, center_y + 9.0);
+    cr.rotate(phase.sin() * 0.02);
+    cr.scale(2.18, 0.18);
+    cr.arc(
+        0.0,
+        0.0,
+        39.0,
+        0.02 * std::f64::consts::PI,
+        0.98 * std::f64::consts::PI,
+    );
+    cr.set_source_rgba(0.72, 0.21, 0.08, 0.72);
+    cr.set_line_width(12.0);
+    cr.stroke().expect("draw front red accretion disk");
+    cr.arc(
+        0.0,
+        0.0,
+        37.0,
+        0.02 * std::f64::consts::PI,
+        0.98 * std::f64::consts::PI,
+    );
+    cr.set_source_rgba(1.0, 0.58, 0.18, 0.9);
+    cr.set_line_width(6.0);
+    cr.stroke().expect("draw front orange accretion disk");
+    cr.restore().expect("restore front disk transform");
+
+    if typing {
+        cr.set_source_rgba(0.82, 0.93, 1.0, 0.9);
+        cr.set_line_width(3.0);
+        cr.arc(center_x - 10.0, center_y - 6.0, 4.0, 0.15, 2.9);
+        cr.stroke().expect("draw blackhole blink left");
+        cr.arc(center_x + 10.0, center_y - 6.0, 4.0, 0.15, 2.9);
+        cr.stroke().expect("draw blackhole blink right");
+    }
 }
 
 fn load_manifest(path: impl AsRef<Path>) -> PetManifest {
